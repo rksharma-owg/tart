@@ -1,42 +1,71 @@
 name: Tart 1300 fork preflight
-
 on:
   push:
-    branches:
-      - codex/tart-1300-preflight
-
+    branches: [codex/tart-1300-preflight]
 permissions:
   contents: read
-
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [source, merge]
     runs-on: xcode-27
     timeout-minutes: 90
+    env:
+      PATCH_SHA: be7ec0902071f0e1be6ab58e27351718d6d916c8
+      BASE_SHA: a8d03d4a1ae34705e153a376437cee3b4f6c4f63
+      ORIGINAL_SHA: 133aaa64a97d2f8bfae3ed3d55c416c90e159b79
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: 133aaa64a97d2f8bfae3ed3d55c416c90e159b79
-          fetch-depth: 4
+          ref: be7ec0902071f0e1be6ab58e27351718d6d916c8
+          fetch-depth: 0
           persist-credentials: false
-      - name: Verify tested commit and baseline
-        shell: bash
+      - name: Verify source and prepare merge control
+        env:
+          VALIDATION_MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 133aaa64a97d2f8bfae3ed3d55c416c90e159b79
-          test "$(git rev-parse HEAD^)" = 978599ac693263451a63bc029f0eca6a7f6ebddf
-          test "$(git rev-parse HEAD^^^)" = 6fff37f0e0e2425b764a0c9902d90c7159103ab7
+          test "$(git rev-parse HEAD)" = "$PATCH_SHA"
+          if [ "$VALIDATION_MODE" = merge ]; then
+            git fetch https://github.com/openai/tart.git "$BASE_SHA"
+            git -c user.name='Validation' -c user.email='validation@example.invalid' merge --no-edit "$BASE_SHA"
+            git merge-base --is-ancestor "$PATCH_SHA" HEAD
+            git merge-base --is-ancestor "$BASE_SHA" HEAD
+          fi
+          printf 'Patch: %s\nBase: %s\nTested: %s\n' "$PATCH_SHA" "$BASE_SHA" "$(git rev-parse HEAD)"
           sw_vers
           xcodebuild -version
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+          swift --version
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: integration-tests/go.mod
           cache-dependency-path: integration-tests/go.sum
+      - name: Prove checksum regressions on original downloader
+        if: matrix.mode == 'source'
+        run: |
+          set -euo pipefail
+          cp Sources/tart/IPSWDownloader.swift "$RUNNER_TEMP/fixed-downloader.swift"
+          trap 'cp "$RUNNER_TEMP/fixed-downloader.swift" Sources/tart/IPSWDownloader.swift' EXIT
+          git show "$ORIGINAL_SHA:Sources/tart/IPSWDownloader.swift" > Sources/tart/IPSWDownloader.swift
+          set +e
+          swift test --build-system swiftbuild --filter 'IPSWDownloaderTests.testResumedDownload' > "$RUNNER_TEMP/regression-before.log" 2>&1
+          result=$?
+          set -e
+          cat "$RUNNER_TEMP/regression-before.log"
+          test "$result" -ne 0
+          grep -F 'testResumedDownloadRetainsRecordedDigest' "$RUNNER_TEMP/regression-before.log"
+          grep -F 'testResumedDownloadRejectsConflictingDigest' "$RUNNER_TEMP/regression-before.log"
+          grep -F 'A resumed transfer must preserve its recorded SHA-256' "$RUNNER_TEMP/regression-before.log"
       - name: Build
         run: swift build --build-system swiftbuild
       - name: Run unit tests
         run: |
           export PATH="$PATH:/usr/sbin"
           swift test --build-system swiftbuild
+      - name: Check Swift formatting
+        run: swift package plugin --allow-writing-to-package-directory swiftformat --cache ignore --lint Sources/tart/IPSWDownloader.swift Tests/TartTests/IPSWDownloaderTests.swift
       - name: Run OpenTelemetry integration tests
         run: |
           bin_path="$(swift build --build-system swiftbuild --show-bin-path)"
