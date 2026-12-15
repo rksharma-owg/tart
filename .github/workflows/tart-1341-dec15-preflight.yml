@@ -1,0 +1,58 @@
+name: Tart 1341 partial metadata preflight
+on:
+  push:
+    branches: [ci/tart-1341-partial-metadata-dec15]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [source, merge]
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      PATCH_SHA: b55008ec7e2921795d8327c95ad939c8194db0bc
+      BASE_SHA: 8d593cdecdc9c3c77b3183acd072ff4caee45b4d
+      MERGE_TREE: 37afe1196f21e6f3f4090fe97c75bed2b4f8bf6c
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: b55008ec7e2921795d8327c95ad939c8194db0bc
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source and merge tree
+        env:
+          VALIDATION_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PATCH_SHA"
+          if [ "$VALIDATION_MODE" = merge ]; then
+            git fetch https://github.com/openai/tart.git "$BASE_SHA"
+            git -c user.name=Validation -c user.email=validation@example.invalid merge --no-edit "$BASE_SHA"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$MERGE_TREE"
+          fi
+          git show -s --format='%H %P %T'
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: integration-tests/go.mod
+          cache-dependency-path: integration-tests/go.sum
+      - name: Build
+        run: swift build --build-system swiftbuild
+      - name: Run unit tests
+        run: |
+          export PATH="$PATH:/usr/sbin"
+          swift test --build-system swiftbuild
+      - name: Check changed Swift files
+        run: |
+          .build/checkouts/SwiftFormat/CommandLineTool/swiftformat --lint --cache ignore Sources/tart/IPSWDownloader.swift Tests/TartTests/IPSWDownloaderTests.swift
+      - name: Run OpenTelemetry integration tests
+        run: |
+          bin_path="$(swift build --build-system swiftbuild --show-bin-path)"
+          codesign --sign - --entitlements Resources/tart-dev.entitlements --force "$bin_path/tart"
+          cd integration-tests
+          PATH="$bin_path:$PATH" go test -v ./...
