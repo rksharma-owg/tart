@@ -40,7 +40,9 @@ jobs:
           swift test --build-system swiftbuild
       - name: Check formatting
         run: |
-          swift package plugin --allow-writing-to-package-directory swiftformat --cache ignore --lint Sources/tart/Commands/Create.swift Sources/tart/Network/NetworkNone.swift Tests/TartTests/CommandBehaviorTests.swift
+          swift run --package-path .build/checkouts/SwiftFormat --scratch-path "$RUNNER_TEMP/swiftformat" swiftformat \
+            --lint --config .swiftformat --cache ignore \
+            Sources/tart/Commands/Create.swift Sources/tart/Network/NetworkNone.swift Tests/TartTests/CommandBehaviorTests.swift
       - name: Run Go integration tests
         run: |
           bin_path="$(swift build --build-system swiftbuild --show-bin-path)"
